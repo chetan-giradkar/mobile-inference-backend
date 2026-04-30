@@ -10,9 +10,13 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import com.sidework.mobileinferencebackend.LOG_TAG
-import com.sidework.mobileinferencebackend.logDbg
 import androidx.core.app.NotificationCompat
+import com.sidework.mobileinferencebackend.LOG_TAG
+import com.sidework.mobileinferencebackend.data.BackendType
+import com.sidework.mobileinferencebackend.data.ModelParameters
+import com.sidework.mobileinferencebackend.data.MultimodalSettings
+import com.sidework.mobileinferencebackend.data.UserPreferences
+import com.sidework.mobileinferencebackend.logDbg
 import com.sidework.mobileinferencebackend.server.LlmHttpServer
 import com.sidework.mobileinferencebackend.server.LlmRequestQueue
 import com.sidework.mobileinferencebackend.server.LitertLlmEngine
@@ -32,7 +36,7 @@ class InferenceService : Service() {
     when (intent?.action) {
       ACTION_START -> {
         val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH)
-        val port = intent.getIntExtra(EXTRA_PORT, 11434)
+        val port = intent.getIntExtra(EXTRA_PORT, 11434).coerceIn(1024, 65535)
         logDbg("ACTION_START modelPath=$modelPath port=$port")
         if (modelPath.isNullOrBlank()) {
           Log.w(LOG_TAG, "ACTION_START missing model path, stopSelf")
@@ -41,8 +45,12 @@ class InferenceService : Service() {
         }
         startInForeground(port)
         try {
-          startServer(modelPath = modelPath, port = port)
-          broadcastServerReady(port = port)
+          startServer(intent = intent, modelPath = modelPath, port = port)
+          val backendUsed = engine?.backendUsedLabel()
+          broadcastServerReady(
+            port = port,
+            backendUsed = backendUsed,
+          )
         } catch (e: Exception) {
           Log.e(LOG_TAG, "startServer failed", e)
           stopServer()
@@ -72,18 +80,40 @@ class InferenceService : Service() {
     super.onDestroy()
   }
 
-  private fun startServer(modelPath: String, port: Int) {
+  private fun startServer(intent: Intent, modelPath: String, port: Int) {
     if (server != null) {
       logDbg("startServer skipped: already running")
       return
     }
 
+    val backendName = intent.getStringExtra(EXTRA_BACKEND_TYPE) ?: BackendType.AUTO.name
+    val backendType = runCatching { BackendType.valueOf(backendName) }.getOrDefault(BackendType.AUTO)
+    val defaults = ModelParameters()
+    val modelParams =
+      ModelParameters(
+        temperature = intent.getFloatExtra(EXTRA_TEMPERATURE, defaults.temperature),
+        topK = intent.getIntExtra(EXTRA_TOP_K, defaults.topK),
+        topP = intent.getFloatExtra(EXTRA_TOP_P, defaults.topP),
+        maxTokens = intent.getIntExtra(EXTRA_MAX_TOKENS, defaults.maxTokens).coerceIn(256, 8192),
+      )
+    val multimodal =
+      MultimodalSettings(
+        enableVision = intent.getBooleanExtra(EXTRA_ENABLE_VISION, false),
+        enableAudio = intent.getBooleanExtra(EXTRA_ENABLE_AUDIO, false),
+        enableThinking = intent.getBooleanExtra(EXTRA_ENABLE_THINKING, false),
+      )
+
     logDbg("startServer: create queue")
     queue = LlmRequestQueue()
     logDbg("startServer: create engine")
     engine = LitertLlmEngine(applicationContext)
-    logDbg("startServer: loadModel")
-    engine!!.loadModel(modelPath)
+    logDbg("startServer: loadModel backend=$backendType")
+    engine!!.loadModel(
+      modelPath = modelPath,
+      backendType = backendType,
+      modelParams = modelParams,
+      multimodal = multimodal,
+    )
 
     logDbg("startServer: create HTTP server port=$port")
     server = LlmHttpServer(port = port, engine = engine!!, queue = queue!!)
@@ -92,11 +122,14 @@ class InferenceService : Service() {
     logDbg("startServer: listening 127.0.0.1:$port")
   }
 
-  private fun broadcastServerReady(port: Int) {
+  private fun broadcastServerReady(port: Int, backendUsed: String?) {
     sendBroadcast(
       Intent(ACTION_SERVER_READY).apply {
         setPackage(packageName)
         putExtra(EXTRA_PORT, port)
+        if (!backendUsed.isNullOrBlank()) {
+          putExtra(EXTRA_BACKEND_USED, backendUsed)
+        }
       },
     )
   }
@@ -182,6 +215,16 @@ class InferenceService : Service() {
     const val EXTRA_MODEL_PATH = "model_path"
     const val EXTRA_PORT = "port"
     const val EXTRA_ERROR_MESSAGE = "error_message"
+    const val EXTRA_BACKEND_USED = "backend_used"
+
+    const val EXTRA_BACKEND_TYPE = "backend_type"
+    const val EXTRA_TEMPERATURE = "temperature"
+    const val EXTRA_TOP_K = "top_k"
+    const val EXTRA_TOP_P = "top_p"
+    const val EXTRA_MAX_TOKENS = "max_tokens"
+    const val EXTRA_ENABLE_VISION = "enable_vision"
+    const val EXTRA_ENABLE_AUDIO = "enable_audio"
+    const val EXTRA_ENABLE_THINKING = "enable_thinking"
 
     private const val NOTIFICATION_CHANNEL_ID = "inference_server"
     private const val NOTIFICATION_ID = 1
@@ -191,6 +234,19 @@ class InferenceService : Service() {
         action = ACTION_START
         putExtra(EXTRA_MODEL_PATH, modelPath)
       }
+
+    /** Applies inference-related extras from saved UI preferences. */
+    fun applyStartExtras(intent: Intent, prefs: UserPreferences) {
+      intent.putExtra(EXTRA_PORT, prefs.serverPort.coerceIn(1024, 65535))
+      intent.putExtra(EXTRA_BACKEND_TYPE, prefs.backendType.name)
+      intent.putExtra(EXTRA_TEMPERATURE, prefs.modelParams.temperature)
+      intent.putExtra(EXTRA_TOP_K, prefs.modelParams.topK)
+      intent.putExtra(EXTRA_TOP_P, prefs.modelParams.topP)
+      intent.putExtra(EXTRA_MAX_TOKENS, prefs.modelParams.maxTokens)
+      intent.putExtra(EXTRA_ENABLE_VISION, prefs.multimodal.enableVision)
+      intent.putExtra(EXTRA_ENABLE_AUDIO, prefs.multimodal.enableAudio)
+      intent.putExtra(EXTRA_ENABLE_THINKING, prefs.multimodal.enableThinking)
+    }
 
     fun stopIntent(context: Context): Intent =
       Intent(context, InferenceService::class.java).apply { action = ACTION_STOP }
@@ -203,4 +259,3 @@ class InferenceService : Service() {
 private object NanoHttpdTimeouts {
   const val SOCKET_READ_TIMEOUT_MS = 5_000
 }
-

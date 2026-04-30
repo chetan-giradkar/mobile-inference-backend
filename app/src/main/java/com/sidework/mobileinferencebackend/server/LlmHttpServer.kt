@@ -14,6 +14,12 @@ class LlmHttpServer(
   private val json =
     Json {
       ignoreUnknownKeys = true
+      encodeDefaults = false
+    }
+
+  private val jsonHealth =
+    Json {
+      ignoreUnknownKeys = true
       encodeDefaults = true
     }
 
@@ -28,7 +34,7 @@ class LlmHttpServer(
           newFixedLengthResponse(
             Response.Status.OK,
             "application/json",
-            json.encodeToString(HealthResponse.serializer(), HealthResponse()),
+            jsonHealth.encodeToString(HealthResponse.serializer(), HealthResponse()),
           )
         }
 
@@ -43,9 +49,12 @@ class LlmHttpServer(
           val future =
             queue.submit {
               logDbg("chat: worker started")
-              val responseText = engine.generate(req.prompt)
-              logDbg("chat: worker done response len=${responseText.length}")
-              json.encodeToString(ChatResponse.serializer(), ChatResponse(response = responseText))
+              val out = engine.generate(req.prompt)
+              logDbg("chat: worker done response len=${out.response.length}")
+              json.encodeToString(
+                ChatResponse.serializer(),
+                ChatResponse(response = out.response, thinking = out.thinking),
+              )
             }
 
           val responseJson = future.get()

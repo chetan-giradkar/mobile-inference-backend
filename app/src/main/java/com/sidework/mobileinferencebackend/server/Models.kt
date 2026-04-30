@@ -12,6 +12,7 @@ data class ChatRequest(
 @Serializable
 data class ChatResponse(
   val response: String,
+  val thinking: String? = null,
 )
 
 @Serializable

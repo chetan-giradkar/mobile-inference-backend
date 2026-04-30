@@ -2,33 +2,33 @@ package com.sidework.mobileinferencebackend.server
 
 import android.content.Context
 import android.util.Log
-import com.sidework.mobileinferencebackend.LOG_TAG
-import com.sidework.mobileinferencebackend.logDbg
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import com.sidework.mobileinferencebackend.LOG_TAG
+import com.sidework.mobileinferencebackend.data.BackendType
+import com.sidework.mobileinferencebackend.data.ModelParameters
+import com.sidework.mobileinferencebackend.data.MultimodalSettings
+import com.sidework.mobileinferencebackend.logDbg
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
-import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.min
 import kotlin.random.Random
 import kotlin.system.measureTimeMillis
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /**
- * Minimal wrapper around LiteRT-LM. This intentionally avoids Gallery’s app-level Model management;
- * we just load a single model file and run single-turn inference.
+ * Minimal wrapper around LiteRT-LM. Loads a single model file and runs single-turn inference.
  */
 class LitertLlmEngine(
   private val context: Context,
@@ -37,16 +37,31 @@ class LitertLlmEngine(
   private var conversationConfig: ConversationConfig? = null
   private var loadedModelPath: String? = null
 
+  /** Label from successful load: "CPU" or "GPU". */
+  private var backendUsedLabel: String? = null
+  private var enableThinking: Boolean = false
+
   private val transcriptJson = Json { encodeDefaults = true }
   private var sessionId: String? = null
   private var transcriptFile: File? = null
   private var transcriptOut: FileOutputStream? = null
   private var turnSeq: Int = 0
 
-  fun loadModel(modelPath: String, maxTokens: Int = 1024) {
-    logDbg("LitertLlmEngine.loadModel begin path=$modelPath maxTokens=$maxTokens")
+  fun backendUsedLabel(): String? = backendUsedLabel
+
+  fun loadModel(
+    modelPath: String,
+    backendType: BackendType = BackendType.AUTO,
+    modelParams: ModelParameters = ModelParameters(),
+    multimodal: MultimodalSettings = MultimodalSettings(),
+  ) {
+    logDbg(
+      "LitertLlmEngine.loadModel begin path=$modelPath backend=$backendType maxTokens=${modelParams.maxTokens}",
+    )
     close()
     loadedModelPath = modelPath
+    backendUsedLabel = null
+    enableThinking = multimodal.enableThinking
     startTranscriptSession()
 
     val cacheDir = context.getExternalFilesDir(null)?.absolutePath
@@ -54,25 +69,41 @@ class LitertLlmEngine(
       ConversationConfig(
         samplerConfig =
           SamplerConfig(
-            topK = 40,
-            topP = 0.95,
-            temperature = 0.3,
+            topK = modelParams.topK,
+            topP = modelParams.topP.toDouble(),
+            temperature = modelParams.temperature.toDouble(),
           ),
       )
 
-    val backends =
-      listOf(
-        Backend.CPU() to "CPU",
-      )
+    val candidates: List<Pair<Backend, String>> =
+      when (backendType) {
+        BackendType.CPU -> listOf(Backend.CPU() to "CPU")
+        BackendType.GPU -> listOf(Backend.GPU() to "GPU")
+        BackendType.AUTO ->
+          listOf(
+            Backend.GPU() to "GPU",
+            Backend.CPU() to "CPU",
+          )
+      }
 
     var lastFailure: Exception? = null
-    for ((backend, label) in backends) {
-      logDbg("loadModel trying backend=$label cacheDir=$cacheDir")
+    for ((backend, label) in candidates) {
+      val visionBackend: Backend? =
+        if (multimodal.enableVision) {
+          if (label == "GPU") Backend.GPU() else Backend.CPU()
+        } else {
+          null
+        }
+      val audioBackend: Backend? = if (multimodal.enableAudio) Backend.CPU() else null
+
+      logDbg("loadModel trying backend=$label cacheDir=$cacheDir vision=${visionBackend != null} audio=${audioBackend != null}")
       val engineCfg =
         EngineConfig(
           modelPath = modelPath,
           backend = backend,
-          maxNumTokens = maxTokens,
+          visionBackend = visionBackend,
+          audioBackend = audioBackend,
+          maxNumTokens = modelParams.maxTokens,
           cacheDir = cacheDir,
         )
       val e = Engine(engineCfg)
@@ -81,6 +112,7 @@ class LitertLlmEngine(
         e.initialize()
         engine = e
         conversationConfig = conversationCfg
+        backendUsedLabel = label
         logDbg("LitertLlmEngine.loadModel done backend=$label")
         return
       } catch (ex: Exception) {
@@ -100,16 +132,16 @@ class LitertLlmEngine(
       ?: IllegalStateException("LitertLlmEngine.loadModel: no backend succeeded")
   }
 
-  fun generate(prompt: String, timeoutSeconds: Long = 120): String {
+  fun generate(prompt: String, timeoutSeconds: Long = 120): GenerateResult {
     val e = engine ?: error("Model not loaded")
     val cfg = conversationConfig ?: error("Model not loaded")
-    // Create a fresh conversation per request so prior prompts/messages do not persist across calls.
     val conv = e.createConversation(cfg)
 
     logDbg(
-      "generate begin len=${prompt.length} timeoutSec=$timeoutSeconds",
+      "generate begin len=${prompt.length} timeoutSec=$timeoutSeconds thinking=$enableThinking",
     )
     val output = StringBuilder()
+    val thinkingOut = StringBuilder()
     val done = CountDownLatch(1)
     val errorRef = AtomicReference<Throwable?>(null)
     val startedAtMs = System.currentTimeMillis()
@@ -125,6 +157,14 @@ class LitertLlmEngine(
                 val piece = message.toString()
                 logDbg("generate onMessage chunk len=${piece.length}")
                 output.append(piece)
+                if (enableThinking) {
+                  val thought =
+                    message.channels["thought"]
+                      ?: message.channels["thinking"]
+                  if (!thought.isNullOrBlank()) {
+                    thinkingOut.append(thought)
+                  }
+                }
               }
 
               override fun onDone() {
@@ -155,7 +195,8 @@ class LitertLlmEngine(
       if (err != null) throw err
 
       val result = output.toString()
-      logDbg("generate success len=${result.length}")
+      val thinkingStr = thinkingOut.toString().trim().ifBlank { null }
+      logDbg("generate success len=${result.length} thinkingLen=${thinkingStr?.length ?: 0}")
       appendTranscript(
         TranscriptTurn(
           tsMs = startedAtMs,
@@ -167,7 +208,7 @@ class LitertLlmEngine(
           error = null,
         ),
       )
-      return result
+      return GenerateResult(response = result, thinking = thinkingStr)
     } finally {
       val err = errorRef.get()
       if (err != null) {
@@ -195,6 +236,8 @@ class LitertLlmEngine(
     logDbg("LitertLlmEngine.close")
     conversationConfig = null
     loadedModelPath = null
+    backendUsedLabel = null
+    enableThinking = false
 
     stopTranscriptSession()
 
@@ -234,7 +277,6 @@ class LitertLlmEngine(
       val baseDir = File(context.getExternalFilesDir(null), "transcripts")
       if (!baseDir.exists()) baseDir.mkdirs()
 
-      // "Session" == lifetime of a loaded model in memory.
       val sid = newSessionId()
       sessionId = sid
       turnSeq = 0
@@ -278,7 +320,6 @@ class LitertLlmEngine(
     val sid = sessionId ?: return
     val out = transcriptOut ?: return
 
-    // Keep the file sane if somebody sends massive payloads.
     val maxChars = 200_000
     val safePrompt = turn.prompt.take(maxChars)
     val safeResponse = turn.response?.take(maxChars)
@@ -308,4 +349,3 @@ class LitertLlmEngine(
     return "${now}_$rnd"
   }
 }
-

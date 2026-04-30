@@ -1,6 +1,6 @@
 # mobile-inference-backend (Android)
 
-Minimal Android app that runs an on-device LLM and exposes a local HTTP API on `127.0.0.1:11434`.
+Minimal Android app that runs an on-device LLM and exposes a local HTTP API on the device loopback address. The listen **port**, **inference backend** (CPU / GPU / auto), **sampler settings**, and optional **multimodal** flags are configured in the in-app **Settings** screen and persisted with DataStore.
 
 ## API
 
@@ -11,19 +11,39 @@ Minimal Android app that runs an on-device LLM and exposes a local HTTP API on `
 { "prompt": "Hello", "max_tokens": 200 }
 ```
 
+`max_tokens` in the JSON body is accepted for compatibility; generation limits are primarily controlled from **Settings** (max tokens for the engine).
+
 Response:
 
 ```json
 { "response": "..." }
 ```
 
+If **Thinking channel** is enabled in Settings and the model emits thought data, the response may also include:
+
+```json
+{ "response": "...", "thinking": "..." }
+```
+
+The `thinking` field is omitted when empty or when the option is off.
+
 ## Models
 
-Copy a LiteRT-LM compatible model file into:
+Copy LiteRT-LM compatible **`.litertlm`** model files into:
 
 `/storage/emulated/0/Android/data/com.sidework.mobileinferencebackend/files/models/`
 
-Then open the app, select it, and press **Start**.
+Then open the app, select a model, adjust **Settings** if needed, and press **Start**.
+
+## Debugging
+
+App logs use the tag **`MobileInference`**. From a machine with `adb`:
+
+```bash
+adb logcat -s MobileInference
+```
+
+The main screen includes a control to **copy** that filter string to the clipboard for convenience.
 
 ## Build (Docker)
 
