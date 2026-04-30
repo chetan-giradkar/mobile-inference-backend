@@ -39,3 +39,4 @@ build-debug.ps1
 make.exe
 Makefile
 mobile-inference-backend-design-doc.md
+.kotlin/*
