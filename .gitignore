@@ -1,0 +1,41 @@
+# --- Gradle / Android build output ---
+.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local SDK path (do not commit)
+local.properties
+
+# --- Android Studio / IntelliJ ---
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# --- VS Code ---
+.vscode/
+
+# --- OS / tooling noise ---
+.DS_Store
+Thumbs.db
+*.log
+
+# --- Native/NDK intermediates ---
+.externalNativeBuild/
+.cxx/
+
+# --- Packaged artifacts ---
+*.apk
+*.aab
+*.ap_
+
+# Optional: keep copied artifacts out of git
+release/
+docs/architecture.ipy
+docs/architecture.md
+docs/gallery_architecture_diagram.png
+docs/gallery_model_lifecycle_sequence.png
+build-debug.ps1
+make.exe
+Makefile
+mobile-inference-backend-design-doc.md
