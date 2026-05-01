@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -14,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import com.sidework.mobileinferencebackend.LOG_TAG
 import com.sidework.mobileinferencebackend.data.BackendType
 import com.sidework.mobileinferencebackend.data.ModelParameters
+import com.sidework.mobileinferencebackend.data.ModelSource
 import com.sidework.mobileinferencebackend.data.MultimodalSettings
 import com.sidework.mobileinferencebackend.data.UserPreferences
 import com.sidework.mobileinferencebackend.logDbg
@@ -26,6 +28,7 @@ class InferenceService : Service() {
   private var server: LlmHttpServer? = null
   private var engine: LitertLlmEngine? = null
   private var queue: LlmRequestQueue? = null
+  private val engineStartLock = Any()
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,30 +39,35 @@ class InferenceService : Service() {
     when (intent?.action) {
       ACTION_START -> {
         val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH)
+        val modelUri = intent.getStringExtra(EXTRA_MODEL_URI)
         val port = intent.getIntExtra(EXTRA_PORT, 11434).coerceIn(1024, 65535)
-        logDbg("ACTION_START modelPath=$modelPath port=$port")
-        if (modelPath.isNullOrBlank()) {
-          Log.w(LOG_TAG, "ACTION_START missing model path, stopSelf")
+        logDbg("ACTION_START modelPath=$modelPath modelUri=$modelUri port=$port")
+        if (modelPath.isNullOrBlank() && modelUri.isNullOrBlank()) {
+          Log.w(LOG_TAG, "ACTION_START missing model path/URI, stopSelf")
           stopSelf()
           return START_NOT_STICKY
         }
         startInForeground(port)
-        try {
-          startServer(intent = intent, modelPath = modelPath, port = port)
-          val backendUsed = engine?.backendUsedLabel()
-          broadcastServerReady(
-            port = port,
-            backendUsed = backendUsed,
-          )
-        } catch (e: Exception) {
-          Log.e(LOG_TAG, "startServer failed", e)
-          stopServer()
+        Thread {
           try {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-          } catch (_: Exception) {}
-          broadcastServerFailed(message = e.message ?: e.javaClass.simpleName)
-          stopSelf()
-        }
+            synchronized(engineStartLock) {
+              startServer(intent = intent, modelPath = modelPath, modelUri = modelUri, port = port)
+            }
+            val backendUsed = engine?.backendUsedLabel()
+            broadcastServerReady(
+              port = port,
+              backendUsed = backendUsed,
+            )
+          } catch (e: Exception) {
+            Log.e(LOG_TAG, "startServer failed", e)
+            stopServer()
+            try {
+              stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {}
+            broadcastServerFailed(message = e.message ?: e.javaClass.simpleName)
+            stopSelf()
+          }
+        }.apply { name = "InferenceStart" }.start()
       }
 
       ACTION_STOP -> {
@@ -80,10 +88,16 @@ class InferenceService : Service() {
     super.onDestroy()
   }
 
-  private fun startServer(intent: Intent, modelPath: String, port: Int) {
+  private fun startServer(intent: Intent, modelPath: String?, modelUri: String?, port: Int) {
     if (server != null) {
       logDbg("startServer skipped: already running")
       return
+    }
+
+    fun longExtraOrNull(key: String): Long? {
+      if (!intent.hasExtra(key)) return null
+      val v = intent.getLongExtra(key, -1L)
+      return if (v >= 0L) v else null
     }
 
     val backendName = intent.getStringExtra(EXTRA_BACKEND_TYPE) ?: BackendType.AUTO.name
@@ -107,9 +121,21 @@ class InferenceService : Service() {
     queue = LlmRequestQueue()
     logDbg("startServer: create engine")
     engine = LitertLlmEngine(applicationContext)
+    val modelSource: ModelSource =
+      if (!modelUri.isNullOrBlank()) {
+        val uri = Uri.parse(modelUri)
+        val name = intent.getStringExtra(EXTRA_MODEL_NAME) ?: "model.litertlm"
+        ModelSource.ContentUri(
+          uri = uri,
+          displayName = name,
+          sizeBytes = longExtraOrNull(EXTRA_MODEL_SIZE_BYTES),
+        )
+      } else {
+        ModelSource.LocalFile(File(modelPath!!))
+      }
     logDbg("startServer: loadModel backend=$backendType")
     engine!!.loadModel(
-      modelPath = modelPath,
+      modelSource = modelSource,
       backendType = backendType,
       modelParams = modelParams,
       multimodal = multimodal,
@@ -144,6 +170,12 @@ class InferenceService : Service() {
   }
 
   private fun stopServer() {
+    synchronized(engineStartLock) {
+      stopServerUnlocked()
+    }
+  }
+
+  private fun stopServerUnlocked() {
     logDbg("stopServer")
     try {
       server?.stop()
@@ -213,6 +245,10 @@ class InferenceService : Service() {
     const val ACTION_SERVER_FAILED = "com.sidework.mobileinferencebackend.action.SERVER_FAILED"
 
     const val EXTRA_MODEL_PATH = "model_path"
+    const val EXTRA_MODEL_URI = "model_uri"
+    const val EXTRA_MODEL_NAME = "model_name"
+    /** Optional known size (bytes) for validating a cached materialized copy of [EXTRA_MODEL_URI]. */
+    const val EXTRA_MODEL_SIZE_BYTES = "model_size_bytes"
     const val EXTRA_PORT = "port"
     const val EXTRA_ERROR_MESSAGE = "error_message"
     const val EXTRA_BACKEND_USED = "backend_used"
@@ -229,10 +265,10 @@ class InferenceService : Service() {
     private const val NOTIFICATION_CHANNEL_ID = "inference_server"
     private const val NOTIFICATION_ID = 1
 
-    fun startIntent(context: Context, modelPath: String): Intent =
+    fun startIntent(context: Context, modelPath: String? = null): Intent =
       Intent(context, InferenceService::class.java).apply {
         action = ACTION_START
-        putExtra(EXTRA_MODEL_PATH, modelPath)
+        if (!modelPath.isNullOrBlank()) putExtra(EXTRA_MODEL_PATH, modelPath)
       }
 
     /** Applies inference-related extras from saved UI preferences. */

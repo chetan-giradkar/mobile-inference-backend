@@ -1,16 +1,22 @@
 package com.sidework.mobileinferencebackend
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import android.widget.Toast
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sidework.mobileinferencebackend.data.ModelSource
 import com.sidework.mobileinferencebackend.data.PreferencesRepository
 import com.sidework.mobileinferencebackend.data.TranscriptFile
 import com.sidework.mobileinferencebackend.data.TranscriptRepository
@@ -64,7 +71,6 @@ import com.sidework.mobileinferencebackend.ui.SettingsScreen
 import com.sidework.mobileinferencebackend.ui.TranscriptDetailScreen
 import com.sidework.mobileinferencebackend.ui.TranscriptsScreen
 import com.sidework.mobileinferencebackend.ui.guessCapabilityHintsFromFilename
-import java.io.File
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
@@ -168,26 +174,105 @@ class MainActivity : ComponentActivity() {
     }
 
     var expanded by remember { mutableStateOf(false) }
-    var models by remember { mutableStateOf<List<File>>(emptyList()) }
-    var selectedModel by remember { mutableStateOf<File?>(null) }
+    var models by remember { mutableStateOf<List<ModelSource>>(emptyList()) }
+    var selectedModel by remember { mutableStateOf<ModelSource?>(null) }
+
+    fun sameModelSource(a: ModelSource, b: ModelSource): Boolean {
+      if (a::class != b::class) return false
+      return when {
+        a is ModelSource.LocalFile && b is ModelSource.LocalFile ->
+          a.file.absolutePath == b.file.absolutePath
+        a is ModelSource.ContentUri && b is ModelSource.ContentUri -> a.uri == b.uri
+        else -> false
+      }
+    }
+
+    fun modelSourceStillValid(source: ModelSource): Boolean =
+      when (source) {
+        is ModelSource.LocalFile -> source.file.exists()
+        is ModelSource.ContentUri ->
+          runCatching {
+            context.contentResolver.openFileDescriptor(source.uri, "r")?.use { true } ?: false
+          }.getOrDefault(false)
+      }
+
+    fun modelMenuLabel(model: ModelSource): String =
+      when (model) {
+        is ModelSource.LocalFile -> model.displayName
+        is ModelSource.ContentUri -> "[External] ${model.displayName}"
+      }
+
+    fun hasPersistableRead(uri: Uri): Boolean =
+      context.contentResolver.persistedUriPermissions.any { it.isReadPermission && it.uri == uri }
 
     fun refreshModels() {
       val modelDir = InferenceService.modelsDir(context)
       modelDir.mkdirs()
-      models =
+      val localFiles =
         (modelDir.listFiles()?.toList() ?: emptyList())
           .filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) }
-          .sortedBy { it.name.lowercase() }
-      if (selectedModel == null || selectedModel?.exists() != true) {
+          .map { ModelSource.LocalFile(it) }
+          .sortedBy { it.displayName.lowercase() }
+
+      val uriModel =
+        prefs.lastSelectedModelUri?.let { uriString ->
+          runCatching {
+            val uri = Uri.parse(uriString)
+            if (!hasPersistableRead(uri)) return@let null
+            ModelSource.ContentUri(
+              uri = uri,
+              displayName = prefs.lastSelectedModelName ?: uri.lastPathSegment ?: "External model",
+              sizeBytes = getFileSizeFromUri(context, uri),
+            )
+          }.getOrNull()
+        }
+
+      models = if (uriModel != null) listOf(uriModel) + localFiles else localFiles
+
+      val sel = selectedModel
+      if (sel == null || models.none { sameModelSource(it, sel) } || !modelSourceStillValid(sel)) {
         selectedModel = models.firstOrNull()
       }
     }
 
-    LaunchedEffect(Unit) {
+    val pickFileLauncher =
+      rememberLauncherForActivityResult(OpenDocumentPersistableContract()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+          try {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val fileName =
+              getModelDisplayNameFromUri(context, uri)
+                ?: "model_${System.currentTimeMillis()}.litertlm"
+            if (!fileName.endsWith(".litertlm", ignoreCase = true)) {
+              Toast.makeText(context, "Please select a .litertlm file", Toast.LENGTH_LONG).show()
+              return@launch
+            }
+            val sizeBytes = getFileSizeFromUri(context, uri)
+            val updated =
+              latestPrefs.value.copy(
+                lastSelectedModelUri = uri.toString(),
+                lastSelectedModelName = fileName,
+              )
+            repo.savePreferences(updated)
+            selectedModel =
+              ModelSource.ContentUri(uri = uri, displayName = fileName, sizeBytes = sizeBytes)
+            Toast.makeText(context, "Selected: $fileName", Toast.LENGTH_SHORT).show()
+          } catch (e: SecurityException) {
+            Log.e(LOG_TAG, "persistable URI permission denied", e)
+            Toast.makeText(context, "Could not keep access to this file.", Toast.LENGTH_LONG).show()
+          } catch (e: Exception) {
+            Log.e(LOG_TAG, "Failed to access model", e)
+            Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+          }
+        }
+      }
+
+    LaunchedEffect(prefs.lastSelectedModelUri, prefs.lastSelectedModelName) {
       val modelDir = InferenceService.modelsDir(context)
       logDbg("scanning models dir=${modelDir.absolutePath}")
       refreshModels()
-      logDbg("models found count=${models.size} selected=${selectedModel?.name}")
+      logDbg("models found count=${models.size} selected=${selectedModel?.displayName}")
     }
 
     when {
@@ -276,34 +361,37 @@ class MainActivity : ComponentActivity() {
 
       ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
-          value = selectedModel?.name ?: "(no .litertlm models found)",
+          value = selectedModel?.let { modelMenuLabel(it) } ?: "(no .litertlm models found)",
           onValueChange = {},
           readOnly = true,
-          label = { Text("Model file (…/files/models/)") },
+          label = { Text("Model (.litertlm)") },
           trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
           modifier = Modifier.menuAnchor().fillMaxWidth(),
           enabled = models.isNotEmpty(),
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-          for (file in models) {
+          for (model in models) {
             DropdownMenuItem(
-              text = { Text(file.name) },
+              text = { Text(modelMenuLabel(model)) },
               onClick = {
-                selectedModel = file
+                selectedModel = model
                 expanded = false
               },
             )
           }
         }
       }
-      selectedModel?.takeIf { it.exists() }?.let { f ->
-        val mb = f.length().toDouble() / (1024.0 * 1024.0)
-        Text(
-          String.format("Size: %.2f MB", mb),
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        guessCapabilityHintsFromFilename(f.name)?.let { hint ->
+      selectedModel?.takeIf { modelSourceStillValid(it) }?.let { model ->
+        val bytes = model.sizeBytes
+        if (bytes != null && bytes >= 0) {
+          val mb = bytes.toDouble() / (1024.0 * 1024.0)
+          Text(
+            String.format("Size: %.2f MB", mb),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        guessCapabilityHintsFromFilename(model.displayName)?.let { hint ->
           Text(
             hint,
             style = MaterialTheme.typography.bodySmall,
@@ -314,12 +402,23 @@ class MainActivity : ComponentActivity() {
 
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Button(
-          enabled = !running && selectedModel != null,
+          enabled = !running && selectedModel != null && modelSourceStillValid(selectedModel!!),
           onClick = {
-            val path = selectedModel!!.absolutePath
-            logDbg("UI Start tapped model=$path port=${prefs.serverPort}")
+            val model = selectedModel!!
+            logDbg("UI Start tapped model=${model.displayName} port=${prefs.serverPort}")
             val intent =
-              InferenceService.startIntent(context, path).also {
+              InferenceService.startIntent(context).also {
+                when (model) {
+                  is ModelSource.LocalFile ->
+                    it.putExtra(InferenceService.EXTRA_MODEL_PATH, model.file.absolutePath)
+                  is ModelSource.ContentUri -> {
+                    it.putExtra(InferenceService.EXTRA_MODEL_URI, model.uri.toString())
+                    it.putExtra(InferenceService.EXTRA_MODEL_NAME, model.displayName)
+                    model.sizeBytes?.let { bytes ->
+                      it.putExtra(InferenceService.EXTRA_MODEL_SIZE_BYTES, bytes)
+                    }
+                  }
+                }
                 InferenceService.applyStartExtras(it, prefs)
               }
             ContextCompat.startForegroundService(context, intent)
@@ -347,10 +446,18 @@ class MainActivity : ComponentActivity() {
         onClick = {
           logDbg("UI Refresh models")
           refreshModels()
-          logDbg("refresh done count=${models.size} selected=${selectedModel?.name}")
+          logDbg("refresh done count=${models.size} selected=${selectedModel?.displayName}")
         },
       ) {
         Text("Refresh models")
+      }
+
+      Button(
+        onClick = { pickFileLauncher.launch(arrayOf("*/*")) },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = !running,
+      ) {
+        Text("Pick model from device storage")
       }
 
       Spacer(Modifier.height(8.dp))
@@ -440,4 +547,40 @@ class MainActivity : ComponentActivity() {
 
     data class Failed(val message: String) : ServerUiEvent
   }
+}
+
+private fun getModelDisplayNameFromUri(context: Context, uri: Uri): String? {
+  return context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+    if (idx < 0 || !cursor.moveToFirst()) return@use null
+    cursor.getString(idx)
+  }
+}
+
+private fun getFileSizeFromUri(context: Context, uri: Uri): Long? {
+  return context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+    if (idx < 0 || !cursor.moveToFirst()) return@use null
+    cursor.getLong(idx)
+  }
+}
+
+/** [ActivityResultContracts.OpenDocument] plus flags so [ContentResolver.takePersistableUriPermission] works. */
+private class OpenDocumentPersistableContract : ActivityResultContract<Array<String>, Uri?>() {
+  override fun createIntent(context: Context, input: Array<String>): Intent {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      if (input.size == 1) {
+        type = input[0]
+      } else {
+        type = "*/*"
+        putExtra(Intent.EXTRA_MIME_TYPES, input)
+      }
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    }
+  }
+
+  override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+    if (resultCode == Activity.RESULT_OK) intent?.data else null
 }

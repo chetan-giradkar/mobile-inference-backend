@@ -24,6 +24,10 @@ data class UserPreferences(
   val modelParams: ModelParameters = ModelParameters(),
   val multimodal: MultimodalSettings = MultimodalSettings(),
   val serverPort: Int = 11434,
+  /** Persisted `content://` (or other) URI from SAF, if the user picked a model outside app storage. */
+  val lastSelectedModelUri: String? = null,
+  /** Display name for [lastSelectedModelUri] (e.g. OpenableColumns.DISPLAY_NAME). */
+  val lastSelectedModelName: String? = null,
 ) {
   companion object {
     fun default() = UserPreferences()

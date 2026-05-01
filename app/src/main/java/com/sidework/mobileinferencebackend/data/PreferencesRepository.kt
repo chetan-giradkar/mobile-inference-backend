@@ -37,6 +37,8 @@ class PreferencesRepository(private val context: Context) {
             enableThinking = p[Keys.ENABLE_THINKING] ?: false,
           ),
         serverPort = p[Keys.SERVER_PORT]?.coerceIn(1024, 65535) ?: 11434,
+        lastSelectedModelUri = p[Keys.LAST_MODEL_URI],
+        lastSelectedModelName = p[Keys.LAST_MODEL_NAME],
       )
     }
 
@@ -51,6 +53,16 @@ class PreferencesRepository(private val context: Context) {
       p[Keys.ENABLE_AUDIO] = prefs.multimodal.enableAudio
       p[Keys.ENABLE_THINKING] = prefs.multimodal.enableThinking
       p[Keys.SERVER_PORT] = prefs.serverPort.coerceIn(1024, 65535)
+      if (prefs.lastSelectedModelUri != null) {
+        p[Keys.LAST_MODEL_URI] = prefs.lastSelectedModelUri
+      } else {
+        p.remove(Keys.LAST_MODEL_URI)
+      }
+      if (prefs.lastSelectedModelName != null) {
+        p[Keys.LAST_MODEL_NAME] = prefs.lastSelectedModelName
+      } else {
+        p.remove(Keys.LAST_MODEL_NAME)
+      }
     }
   }
 
@@ -64,5 +76,7 @@ class PreferencesRepository(private val context: Context) {
     val ENABLE_AUDIO = booleanPreferencesKey("enable_audio")
     val ENABLE_THINKING = booleanPreferencesKey("enable_thinking")
     val SERVER_PORT = intPreferencesKey("server_port")
+    val LAST_MODEL_URI = stringPreferencesKey("last_selected_model_uri")
+    val LAST_MODEL_NAME = stringPreferencesKey("last_selected_model_name")
   }
 }

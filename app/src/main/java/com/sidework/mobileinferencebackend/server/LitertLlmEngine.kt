@@ -14,6 +14,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.sidework.mobileinferencebackend.LOG_TAG
 import com.sidework.mobileinferencebackend.data.BackendType
 import com.sidework.mobileinferencebackend.data.ModelParameters
+import com.sidework.mobileinferencebackend.data.ModelSource
 import com.sidework.mobileinferencebackend.data.MultimodalSettings
 import com.sidework.mobileinferencebackend.logDbg
 import java.io.Closeable
@@ -50,16 +51,18 @@ class LitertLlmEngine(
   fun backendUsedLabel(): String? = backendUsedLabel
 
   fun loadModel(
-    modelPath: String,
+    modelSource: ModelSource,
     backendType: BackendType = BackendType.AUTO,
     modelParams: ModelParameters = ModelParameters(),
     multimodal: MultimodalSettings = MultimodalSettings(),
   ) {
+    close()
+    val localForEngine = modelSource.toEngineLocalFile(context)
+    val modelPath = localForEngine.file.absolutePath
     logDbg(
       "LitertLlmEngine.loadModel begin path=$modelPath backend=$backendType maxTokens=${modelParams.maxTokens}",
     )
-    close()
-    loadedModelPath = modelPath
+    loadedModelPath = modelSource.transcriptModelLabel
     backendUsedLabel = null
     enableThinking = multimodal.enableThinking
     startTranscriptSession()
@@ -248,6 +251,7 @@ class LitertLlmEngine(
     } finally {
       engine = null
     }
+
     logDbg("LitertLlmEngine.close done")
   }
 

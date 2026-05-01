@@ -29,11 +29,31 @@ The `thinking` field is omitted when empty or when the option is off.
 
 ## Models
 
-Copy LiteRT-LM compatible **`.litertlm`** model files into:
+The app supports two ways to use LiteRT-LM compatible **`.litertlm`** files.
+
+### Option 1: Pick from device storage (recommended)
+
+1. Download a `.litertlm` model to the device (for example into **Downloads**).
+2. Open the app and tap **Pick model from device storage**.
+3. In the system file picker, choose your `.litertlm` file.
+4. The app keeps a **persistent read URI** (Storage Access Framework). On **Start**, the model is **copied once** into `…/files/picked_models/` under the same Android/data tree (LiteRT’s native loader requires a normal file path, not a `content://` stream). Later starts reuse that file when the size still matches. The original can stay in Downloads; delete the copy from **picked_models** if you need to reclaim space.
+5. The picked model appears in the model list as **[External]** and is remembered across restarts until you revoke access in system settings, move/delete the file, or clear that preference.
+
+If the original file is moved or deleted, pick it again (or use Option 2). No broad storage permission is required for picking files this way.
+
+### Option 2: Copy into app storage
+
+Copy `.litertlm` files into:
 
 `/storage/emulated/0/Android/data/com.sidework.mobileinferencebackend/files/models/`
 
-Then open the app, select a model, adjust **Settings** if needed, and press **Start**.
+With **adb**:
+
+```bash
+adb push model.litertlm /storage/emulated/0/Android/data/com.sidework.mobileinferencebackend/files/models/
+```
+
+Then open the app, tap **Refresh models** if needed, select the file, adjust **Settings** if needed, and press **Start**.
 
 ## Debugging
 
