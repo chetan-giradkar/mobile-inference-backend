@@ -32,6 +32,16 @@
       android:name=".service.InferenceActionReceiver"
       android:exported="false" />
 
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.fileprovider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/file_paths" />
+    </provider>
+
     <!-- Lets the system expose OpenCL where present; GPU backend still falls back to CPU if missing. -->
     <uses-native-library
       android:name="libOpenCL.so"

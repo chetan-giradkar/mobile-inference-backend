@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -30,6 +32,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -47,13 +51,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sidework.mobileinferencebackend.data.PreferencesRepository
+import com.sidework.mobileinferencebackend.data.TranscriptFile
+import com.sidework.mobileinferencebackend.data.TranscriptRepository
 import com.sidework.mobileinferencebackend.data.UserPreferences
 import com.sidework.mobileinferencebackend.service.InferenceService
 import com.sidework.mobileinferencebackend.ui.SettingsScreen
+import com.sidework.mobileinferencebackend.ui.TranscriptDetailScreen
+import com.sidework.mobileinferencebackend.ui.TranscriptsScreen
 import com.sidework.mobileinferencebackend.ui.guessCapabilityHintsFromFilename
 import java.io.File
 import kotlinx.coroutines.channels.Channel
@@ -72,9 +81,12 @@ class MainActivity : ComponentActivity() {
     val context = this@MainActivity
     val scope = rememberCoroutineScope()
     val repo = remember { PreferencesRepository(applicationContext) }
+    val transcriptRepo = remember { TranscriptRepository(applicationContext) }
     val prefs by repo.preferencesFlow.collectAsStateWithLifecycle(initialValue = UserPreferences.default())
 
     var showSettings by remember { mutableStateOf(false) }
+    var showTranscripts by remember { mutableStateOf(false) }
+    var selectedTranscript by remember { mutableStateOf<TranscriptFile?>(null) }
     var settingsDraft by remember { mutableStateOf(UserPreferences.default()) }
 
     var status by remember { mutableStateOf("Stopped") }
@@ -178,19 +190,37 @@ class MainActivity : ComponentActivity() {
       logDbg("models found count=${models.size} selected=${selectedModel?.name}")
     }
 
-    if (showSettings) {
-      SettingsScreen(
-        prefs = settingsDraft,
-        onPrefsChange = { settingsDraft = it },
-        onBack = { showSettings = false },
-        onSave = {
-          scope.launch {
-            repo.savePreferences(settingsDraft)
-            showSettings = false
-          }
-        },
-      )
-      return
+    when {
+      selectedTranscript != null -> {
+        TranscriptDetailScreen(
+          transcriptFile = selectedTranscript!!,
+          repo = transcriptRepo,
+          onBack = { selectedTranscript = null },
+        )
+        return
+      }
+      showTranscripts -> {
+        TranscriptsScreen(
+          repo = transcriptRepo,
+          onBack = { showTranscripts = false },
+          onSessionClick = { selectedTranscript = it },
+        )
+        return
+      }
+      showSettings -> {
+        SettingsScreen(
+          prefs = settingsDraft,
+          onPrefsChange = { settingsDraft = it },
+          onBack = { showSettings = false },
+          onSave = {
+            scope.launch {
+              repo.savePreferences(settingsDraft)
+              showSettings = false
+            }
+          },
+        )
+        return
+      }
     }
 
     val statusColor =
@@ -208,15 +238,33 @@ class MainActivity : ComponentActivity() {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text("Local LLM Backend", style = MaterialTheme.typography.headlineSmall)
-        TextButton(
-          onClick = {
-            settingsDraft = prefs
-            showSettings = true
-          },
+        Text(
+          "Local LLM Backend",
+          style = MaterialTheme.typography.headlineSmall,
+          modifier = Modifier.weight(1f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("Settings")
+          TextButton(onClick = { showTranscripts = true }) {
+            Text("Transcripts", maxLines = 1)
+          }
+          IconButton(
+            onClick = {
+              settingsDraft = prefs
+              showSettings = true
+            },
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Settings,
+              contentDescription = "Settings",
+            )
+          }
         }
       }
       Text(
