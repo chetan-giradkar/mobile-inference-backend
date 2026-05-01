@@ -1,6 +1,17 @@
 # mobile-inference-backend (Android)
 
+> On-device LLM inference backend for Android. Exposes a local HTTP API compatible with Ollama-style clients.
+
 Minimal Android app that runs an on-device LLM and exposes a local HTTP API on the device loopback address. The listen **port**, **inference backend** (CPU / GPU / auto), **sampler settings**, and optional **multimodal** flags are configured in the in-app **Settings** screen and persisted with DataStore.
+
+## Features
+
+- Run LiteRT-LM models locally on Android
+- REST API on localhost (`GET /health`, `POST /v1/chat`)
+- Pick models from anywhere on device via Storage Access Framework
+- Persistent foreground service keeps inference alive
+- Multimodal support (vision, audio, thinking channel)
+- Transcript logging for debugging
 
 ## API
 
@@ -81,3 +92,6 @@ docker run --rm `
 
 If Docker Desktop is set to Windows containers, use a Windows Android image (or switch Docker Desktop back to Linux containers).
 
+## License
+
+Licensed under the Apache License 2.0. See [LICENSE](LICENSE) for details.

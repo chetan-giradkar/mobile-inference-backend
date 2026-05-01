@@ -29,6 +29,30 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
+ * Models may emit reasoning inside the text stream (e.g. `<think>...</think>`)
+ * even when [Message.channels] thought fields are empty. Strip those into a separate string.
+ */
+private val INLINE_THINKING_BLOCK_PATTERNS =
+  listOf(
+    Regex("<think>\\s*([\\s\\S]*?)\\s*</think>", RegexOption.IGNORE_CASE),
+    Regex("<thinking>\\s*([\\s\\S]*?)\\s*</thinking>", RegexOption.IGNORE_CASE),
+  )
+
+private fun stripInlineThinkingBlocks(text: String): Pair<String, List<String>> {
+  var cleaned = text
+  val blocks = mutableListOf<String>()
+  for (pattern in INLINE_THINKING_BLOCK_PATTERNS) {
+    for (match in pattern.findAll(cleaned)) {
+      val inner = match.groupValues.getOrNull(1)?.trim().orEmpty()
+      if (inner.isNotEmpty()) blocks.add(inner)
+    }
+    cleaned = pattern.replace(cleaned) { "" }
+  }
+  cleaned = cleaned.replace(Regex("\n{3,}"), "\n\n").trim()
+  return cleaned to blocks
+}
+
+/**
  * Minimal wrapper around LiteRT-LM. Loads a single model file and runs single-turn inference.
  */
 class LitertLlmEngine(
@@ -181,7 +205,7 @@ class LitertLlmEngine(
                 done.countDown()
               }
             },
-            emptyMap(),
+            if (enableThinking) mapOf("enable_thinking" to "true") else emptyMap(),
           )
 
           logDbg("generate awaiting latch")
@@ -197,9 +221,32 @@ class LitertLlmEngine(
       val err = errorRef.get()
       if (err != null) throw err
 
-      val result = output.toString()
-      val thinkingStr = thinkingOut.toString().trim().ifBlank { null }
-      logDbg("generate success len=${result.length} thinkingLen=${thinkingStr?.length ?: 0}")
+      val raw = output.toString()
+      val (responseWithoutInline, inlineThinkingBlocks) = stripInlineThinkingBlocks(raw)
+      val channelThinking = thinkingOut.toString().trim().ifBlank { null }
+      val inlineThinkingMerged =
+        inlineThinkingBlocks.filter { it.isNotBlank() }.joinToString("\n\n").trim().ifBlank { null }
+
+      val thinkingStr =
+        if (enableThinking) {
+          buildString {
+            if (!channelThinking.isNullOrBlank()) append(channelThinking.trim())
+            if (!inlineThinkingMerged.isNullOrBlank()) {
+              if (isNotEmpty()) append("\n\n")
+              append(inlineThinkingMerged)
+            }
+          }
+            .trim()
+            .ifBlank { null }
+        } else {
+          null
+        }
+
+      val result = responseWithoutInline.trim()
+      logDbg(
+        "generate success len=${result.length} thinkingLen=${thinkingStr?.length ?: 0} " +
+          "inlineBlocks=${inlineThinkingBlocks.size}",
+      )
       appendTranscript(
         TranscriptTurn(
           tsMs = startedAtMs,

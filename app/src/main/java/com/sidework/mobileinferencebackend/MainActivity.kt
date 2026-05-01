@@ -1,10 +1,12 @@
 package com.sidework.mobileinferencebackend
 
+import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +19,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -235,6 +238,17 @@ class MainActivity : ComponentActivity() {
       }
     }
 
+    val notificationPermissionLauncher =
+      rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) {
+          Toast.makeText(
+            context,
+            "Notifications disabled. Server status updates may not appear.",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
+      }
+
     val pickFileLauncher =
       rememberLauncherForActivityResult(OpenDocumentPersistableContract()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -273,6 +287,15 @@ class MainActivity : ComponentActivity() {
       logDbg("scanning models dir=${modelDir.absolutePath}")
       refreshModels()
       logDbg("models found count=${models.size} selected=${selectedModel?.displayName}")
+    }
+
+    LaunchedEffect(Unit) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
+          notificationPermissionLauncher.launch(permission)
+        }
+      }
     }
 
     when {
